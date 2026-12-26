@@ -7,20 +7,22 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <pwd.h>
+#include <errno.h>
 
 #include "common.h"
 #include "oyainput.h"
 #include "functions.h"
 #include "config.h"
 #include "oyastate.h"
+#include "log.h"
 
-#define MSG_PAUSED  "\royainput:    paused."
-#define MSG_RESTART "\royainput: restarted."
 #define PAUSE_FILE  "/tmp/oyainput-paused"
 
 
 
-static int do_terminate = 0;
+// シグナルハンドラから立てるフラグ。実際の処理はメインループで行う。
+static volatile sig_atomic_t do_terminate = 0;
+static volatile sig_atomic_t pause_request = 0; // 0:なし, 1:停止, 2:再開, 3:切替
 static char devpath[BUFSIZE+1] = {};
 static int fdo = 0;
 static int paused = 0;
@@ -68,7 +70,7 @@ void set_imtype(char* imname) {
 	} else {
 		imtype = IMTYPE_NONE;
 	}
-	printf("set_imtype imtype: %d\n", imtype);
+	log_debug("set_imtype imtype: %d", imtype);
 
 }
 
@@ -89,7 +91,7 @@ void set_imtype_default() {
 		strncasecmp(QT_IM_MODULE, "fcitx5", BUFSIZE) == 0 ||
 		strncasecmp(XMODIFIERS, "@im=fcitx5", BUFSIZE) == 0
 	) {
-		printf("IM auto-detect: fcitx5\n");
+		log_info("IM auto-detect: fcitx5");
 		imtype = IMTYPE_FCITX5;
 	} else if (strncasecmp(GTK_IM_MODULE, "fcitx", BUFSIZE) == 0 ||
 		strncasecmp(QT_IM_MODULE, "fcitx", BUFSIZE) == 0 ||
@@ -97,25 +99,25 @@ void set_imtype_default() {
 	) {
 		// fcitx5もGTK_IM_MODULE=fcitx等を設定するため、インストールされているコマンドで判別する
 		if (0 == system("type fcitx5-remote > /dev/null 2>&1")) {
-			printf("IM auto-detect: fcitx5\n");
+			log_info("IM auto-detect: fcitx5");
 			imtype = IMTYPE_FCITX5;
 		} else {
-			printf("IM auto-detect: fcitx\n");
+			log_info("IM auto-detect: fcitx");
 			imtype = IMTYPE_FCITX;
 		}
 	} else if(strncasecmp(GTK_IM_MODULE, "ibus",BUFSIZE) == 0 ||
 		strncasecmp(QT_IM_MODULE, "ibus",BUFSIZE) == 0 ||
 		strncasecmp(XMODIFIERS, "@im=ibus",BUFSIZE) == 0) {
-		printf("IM auto-detect: ibus\n");
+		log_info("IM auto-detect: ibus");
 		imtype = IMTYPE_IBUS;
 	} else if(strncasecmp(GTK_IM_MODULE, "uim",BUFSIZE) == 0 ||
 		strncasecmp(QT_IM_MODULE, "uim",BUFSIZE) == 0 ||
 		strncasecmp(XMODIFIERS, "@im=uim",BUFSIZE) == 0) {
-		printf("IM auto-detect: uim\n");
+		log_info("IM auto-detect: uim");
 		imtype = IMTYPE_UIM;
 	}
-	printf("set_imtype_default IM auto-detect: %d\n", imtype);
-	
+	log_debug("set_imtype_default IM auto-detect: %d", imtype);
+
 }
 
 void set_onkey(__u16 kc) {
@@ -127,43 +129,57 @@ void set_offkey(__u16 kc){
 }
 
 void set_inputdevice_path(char* new_devpath) {
-	printf("keyboard device: %s\n", new_devpath);
+	log_info("keyboard device: %s", new_devpath);
 	strncpy(devpath, new_devpath, BUFSIZE-1);
 }
 
 void on_sigterm(int signal) {
 	UNUSED_VARIABLE(signal);
-	printf("\royainput terminated.\n");
 	do_terminate = 1;
 }
 
 void on_sigstop(int signal) {
 	UNUSED_VARIABLE(signal);
-	printf(MSG_PAUSED);
-	paused = 1;
-	create_pause_file();
+	pause_request = 1;
 }
 
 void on_sigrestart(int signal) {
 	UNUSED_VARIABLE(signal);
-	printf(MSG_RESTART);
-	paused = 0;
-	remove_pause_file();
+	pause_request = 2;
 }
 
 void on_sigtoggle(int signal) {
 	UNUSED_VARIABLE(signal);
+	pause_request = 3;
+}
+
+void set_paused(int new_paused) {
+	if (paused == new_paused) {
+		return;
+	}
+	paused = new_paused;
 	if (paused) {
-		printf(MSG_RESTART);
-		paused = 0;
-		remove_pause_file();
-	} else {
-		printf(MSG_PAUSED);
-		paused = 1;
 		create_pause_file();
+		log_info("paused.");
+	} else {
+		remove_pause_file();
+		log_info("restarted.");
 	}
 }
 
+// シグナルで受け取った一時停止/再開の要求を処理する
+void handle_pause_request() {
+	int req = pause_request;
+	if (req == 0) {
+		return;
+	}
+	pause_request = 0;
+	switch (req) {
+	case 1: set_paused(1); break;
+	case 2: set_paused(0); break;
+	case 3: set_paused(!paused); break;
+	}
+}
 
 void set_signal_handler() {
 	sigset_t mask;
@@ -203,15 +219,15 @@ void create_user_input() {
 	// global value: fdo
 	fdo = open("/dev/uinput", O_WRONLY | O_NONBLOCK);
 	if (fdo == -1) {
-		die("error: Failed to open uinput device event file! %s", "/dev/uinput");
+		die("Failed to open uinput device /dev/uinput: %s (try: sudo modprobe uinput)", strerror(errno));
 	}
-	if(ioctl(fdo, UI_SET_EVBIT, EV_SYN) < 0) die("error: ioctl");
-	if(ioctl(fdo, UI_SET_EVBIT, EV_KEY) < 0) die("error: ioctl");
-	if(ioctl(fdo, UI_SET_EVBIT, EV_MSC) < 0) die("error: ioctl");
-	printf("KEY_MAX: %d", KEY_MAX);
+	if(ioctl(fdo, UI_SET_EVBIT, EV_SYN) < 0) die("ioctl: %s", strerror(errno));
+	if(ioctl(fdo, UI_SET_EVBIT, EV_KEY) < 0) die("ioctl: %s", strerror(errno));
+	if(ioctl(fdo, UI_SET_EVBIT, EV_MSC) < 0) die("ioctl: %s", strerror(errno));
+	log_debug("KEY_MAX: %d", KEY_MAX);
 	//for(int i = 0; i < KEY_MAX-1; ++i)
 	for(int i = 0; i < 0x240; ++i)
-		if(ioctl(fdo, UI_SET_KEYBIT, i) < 0) die("error: ioctl");
+		if(ioctl(fdo, UI_SET_KEYBIT, i) < 0) die("ioctl: %s", strerror(errno));
 
 	struct uinput_user_dev uidev;
 	memset(&uidev, 0, sizeof(uidev));
@@ -221,9 +237,15 @@ void create_user_input() {
 	uidev.id.product = 0x1;
 	uidev.id.version = 1;
 
-	if(write(fdo, &uidev, sizeof(uidev)) < 0) die("error: write");
-	if(ioctl(fdo, UI_DEV_CREATE) < 0) die("error: ioctl");
+	if(write(fdo, &uidev, sizeof(uidev)) < 0) die("write: %s", strerror(errno));
+	if(ioctl(fdo, UI_DEV_CREATE) < 0) die("ioctl: %s", strerror(errno));
 
+}
+
+void print_usage() {
+	printf("Usage: oyainput [options] [username]\n");
+	printf("  -v, --verbose  print debug messages (terminal only)\n");
+	printf("  -h, --help     show this help\n");
 }
 
 int main(int argc, char *argv[]) {
@@ -231,14 +253,32 @@ int main(int argc, char *argv[]) {
 	// set console bufferring mode off.
 	setvbuf(stdout, (char*)NULL, _IONBF, 0);
 
+	Boolean verbose = FALSE;
+	const char *arg_user_name = NULL;
+	for (int i = 1; i < argc; i++) {
+		if (strcmp(argv[i], "-v") == 0 || strcmp(argv[i], "--verbose") == 0) {
+			verbose = TRUE;
+		} else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
+			print_usage();
+			return EXIT_SUCCESS;
+		} else if (argv[i][0] == '-') {
+			fprintf(stderr, "error: unknown option: %s\n", argv[i]);
+			print_usage();
+			return EXIT_FAILURE;
+		} else {
+			arg_user_name = argv[i];
+		}
+	}
+	log_init(verbose);
+
 	// check duplicate running
 	if (exist_previous()) {
-		die("error: oyainput is already running!");
+		die("oyainput is already running!");
 	}
 
 	uid_t euid = geteuid();
 	if (euid != 0) {
-		die("error: Only su(root) can run this program.");
+		die("Only su(root) can run this program.");
 	}
 
 	// initialize oyayubi state by default values.
@@ -250,12 +290,12 @@ int main(int argc, char *argv[]) {
 	if (getenv("USER")) {
 		strncpy(user_name, getenv("USER"), BUFSIZE);
 	}
-	if (argc >= 2) {
-		strncpy(user_name, argv[1], BUFSIZE);
+	if (arg_user_name != NULL) {
+		strncpy(user_name, arg_user_name, BUFSIZE);
 	}
 	struct passwd *pw = getpwnam(user_name);
 	if (pw==NULL) {
-		die("error: Invalid user name", user_name);
+		die("Invalid user name: %s", user_name);
 	}
 
 	set_imtype_default();
@@ -269,9 +309,9 @@ int main(int argc, char *argv[]) {
 		save_config(confpath);
 	}
 
-	printf("Load config: %s\n", confpath);
+	log_info("Load config: %s", confpath);
 	if(! load_config(confpath)) {
-		die("error: Cannot load config file!\n");
+		die("Cannot load config file! %s", confpath);
 	}
 
 	// try search keyboard input device event file form /dev/input/event0-9
@@ -280,28 +320,34 @@ int main(int argc, char *argv[]) {
 	int usedevno = -1;
 	find_kbdevent_info(devs, &devcnt, 5);
 	if (devcnt == 0) {
-		die("error: Cannot find keyboard device.");
+		die("Cannot find keyboard device.");
 	} else if (devcnt >= 2) {
-		printf("multiple keyboard is detected.\n");
+		log_info("multiple keyboard is detected.");
 		if (strlen(get_keyboardname()) > 0) {
 			for (int i = 0;i < devcnt; i++) {
 				if (strncmp(devs[i].name, get_keyboardname(), strlen(get_keyboardname())) == 0) {
 					usedevno = i;
-					printf("use keyboard '%s'\n", devs[usedevno].name);
+					log_info("use keyboard '%s'", devs[usedevno].name);
 					break;
 				}
 			}
 			if (usedevno < 0) {
-			   printf("keyboardname '%s' not found\n\n", get_keyboardname());
-			   exit(EXIT_FAILURE);
+			   die("keyboardname '%s' not found", get_keyboardname());
 			}
 		}
-		if (usedevno < 0) {
+		if (usedevno < 0 && isatty(STDIN_FILENO)) {
 			for (int i = 0;i < devcnt; i++) {
 				printf("%d: %s\n", i, devs[i].name);
 			}
 			printf("Enter keyboard number:");
-			scanf("%d", &usedevno);
+			if (scanf("%d", &usedevno) != 1) {
+				usedevno = -1;
+			}
+		}
+		if (usedevno < 0) {
+			// 端末がない(自動起動など)ときは入力を待たずに先頭のキーボードを使う
+			log_warn("KEYBOARDNAME is not set. use keyboard '%s'. "
+				"set KEYBOARDNAME in ~/.oyainputconf to choose another one.", devs[0].name);
 		}
 		if (usedevno < 0 || usedevno > devcnt - 1) {
 			usedevno = 0;
@@ -315,20 +361,20 @@ int main(int argc, char *argv[]) {
 
 	if (get_imtype() == IMTYPE_FCITX5 &&
 		0 != system("type fcitx5-remote > /dev/null")) {
-		die("error: fcitx5 is not installed!");
+		die("fcitx5 is not installed!");
 	} else if (get_imtype() == IMTYPE_FCITX &&
 		0 != system("type fcitx-remote > /dev/null")) {
-		die("error: fcitx is not installed!");
+		die("fcitx is not installed!");
 	} else if (get_imtype() == IMTYPE_IBUS &&
 		0 != system("type ibus > /dev/null")) {
-		die("error: ibus is not installed!");
+		die("ibus is not installed!");
 	}
 
 	create_infotables();
 
 	int fdi = open(devpath, O_RDONLY);
 	if (fdi == -1) {
-		die("error: Failed to open keyboard device event file! %s", devpath);
+		die("Failed to open keyboard device event file! %s: %s", devpath, strerror(errno));
 	}
 	sleep(1); // DO NOT DELETE. need to intialize ioctl
 	ioctl(fdi, EVIOCGRAB, 1); // start hook keyboard device
@@ -351,7 +397,11 @@ int main(int argc, char *argv[]) {
 	OYAYUBI_EVENT oe;
 
 	do_terminate = 0;
-	printf("oyainput running...(CTRL+C to exit)\n");
+	if (isatty(STDOUT_FILENO)) {
+		log_info("oyainput running...(CTRL+C to exit)");
+	} else {
+		log_info("oyainput running...");
+	}
 
 	sigset_t sigset;
 	sigemptyset(&sigset);
@@ -369,6 +419,7 @@ int main(int argc, char *argv[]) {
 		tv.tv_nsec = 1000000;
 
 		retval = pselect(fdi+1, &rfds, NULL, NULL, &tv, &sigset);
+		handle_pause_request();
 		if(retval == -1) {
 			continue;
 		}
@@ -379,6 +430,7 @@ int main(int argc, char *argv[]) {
 
 		memset(&ie, 0, sizeof(ie));
 		if(read(fdi, &ie, sizeof(ie)) != sizeof(ie)) {
+			log_error("Failed to read keyboard device %s: %s", devpath, strerror(errno));
 			close_app(fdi, fdo);
 			exit( EXIT_FAILURE );
 		}
@@ -433,15 +485,7 @@ int main(int argc, char *argv[]) {
 		case KEY_PAUSE:
 			if (ie.value == 1) {
 				on_otherkey_down(ie.code);
-				if (paused) {
-					printf(MSG_RESTART);
-					paused = 0;
-					remove_pause_file();
-				} else {
-					printf(MSG_PAUSED);
-					paused = 1;
-					create_pause_file();
-				}
+				set_paused(!paused);
 			}
 			write(fdo, &ie, sizeof(ie));
 			break;
@@ -454,16 +498,12 @@ int main(int argc, char *argv[]) {
 
 			if (ie.value == 1) {
 				if (paused && on_keycode != 0 && ie.code == on_keycode) {
-					printf(MSG_RESTART);
-					paused = 0;
-					remove_pause_file();
+					set_paused(0);
 					write(fdo, &ie, sizeof(ie));
 					break;
 				}
 				if (! paused && off_keycode != 0 && ie.code == off_keycode) {
-					printf(MSG_PAUSED);
-					paused = 1;
-					create_pause_file();
+					set_paused(1);
 					write(fdo, &ie, sizeof(ie));
 					break;
 				}
@@ -499,11 +539,11 @@ int main(int argc, char *argv[]) {
 			if (ie.value == 1 && is_state_first()) {
 				// check on key down only
 				ime_on = is_imeon(pw->pw_dir);
-				printf("check on key down only ime_on: %d\n", ime_on);
+				log_debug("check on key down only ime_on: %d", ime_on);
 			}
 
 			if (! ime_on) {
-				printf("IME is off, keycode=%d\n", ie.code);
+				log_debug("IME is off, keycode=%d", ie.code);
 				write_swapped(&ie);
 				break;
 			}
@@ -518,12 +558,13 @@ int main(int argc, char *argv[]) {
 				oe.isRepeat = 1;
 			}
 			oe.keyCode = ie.code;
-			printf("oyainput: keycode=%d, value=%d\n", oe.keyCode, ie.value);
+			log_debug("keycode=%d, value=%d", oe.keyCode, ie.value);
 			handle_oyayubi_event(oe);
 			break;
 		}
 	}
 
 	close_app(fdi,fdo);
+	log_info("oyainput terminated.");
 	return EXIT_SUCCESS;
 }

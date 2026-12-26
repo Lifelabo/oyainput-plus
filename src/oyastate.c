@@ -358,7 +358,6 @@ void set_left_oyakey(__u16 kc) {
 	if (kc != 0) {
 		e_loya_keycodes[0] = kc;
 		e_loya_keycount = 1;
-		printf("go\n");
 	}
 }
 

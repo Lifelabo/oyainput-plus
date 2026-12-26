@@ -11,6 +11,7 @@
 #include "oyastate.h"
 #include "config.h"
 #include "functions.h"
+#include "log.h"
 
 
 KEYNAMECODE keyNameCodeTable[] = {
@@ -330,53 +331,53 @@ Boolean load_config(char* path)
 			}
 		} else */
 		if (strcasecmp(key, "KEYBOARDNAME")==0) {
-			printf("KEYBOARDNAME: %s\n", value);
+			log_info("KEYBOARDNAME: %s", value);
 			set_keyboardname(value);
 		} else if (strcasecmp(key, "LOYAKEY")==0) {
 			kc = keyname_to_code(value);
 			if (kc != 0) {
-				printf("SET LOYAKEY: %s\n", value);
+				log_info("LOYAKEY: %s", value);
 				set_left_oyakey(kc);
 			}
 		} else if (strcasecmp(key, "ROYAKEY")==0) {
 			kc = keyname_to_code(value);
 			if (kc != 0) {
-				printf("ROYAKEY: %s\n", value);
+				log_info("ROYAKEY: %s", value);
 				set_right_oyakey(kc);
 			}
 		} else if (strcasecmp(key, "ONKEY")==0) {
 			kc = keyname_to_code(value);
 			if (kc != 0) {
-				printf("ONKEY: %s\n", value);
+				log_info("ONKEY: %s", value);
 				set_onkey(kc);
 			}
 		} else if (strcasecmp(key, "OFFKEY")==0) {
 			kc = keyname_to_code(value);
 			if (kc != 0) {
-				printf("OFFKEY: %s\n", value);
+				log_info("OFFKEY: %s", value);
 				set_offkey(kc);
 			}
 		} else if (strcasecmp(key, "IM")==0) {
-			printf("IM: %s\n", value);
+			log_info("IM: %s", value);
 			set_imtype(value);
 		}else if (strcasecmp(key, "CHARTIME")==0) {
-			printf("CHARTIME: %s\n", value);
+			log_info("CHARTIME: %s", value);
 			set_char_time(atoi(value));
 		}else if (strcasecmp(key, "OYATIME")==0) {
-			printf("OYATIME: %s\n", value);
+			log_info("OYATIME: %s", value);
 			set_oya_time(atoi(value));
 		}else if (strcasecmp(key, "NICOLATIME")==0) {
-			printf("NICOLATIME: %s\n", value);
+			log_info("NICOLATIME: %s", value);
 			set_nicola_time(atoi(value));
 		}else if (strcasecmp(key, "KUTOUTENKAKUTEI")==0) {
-			printf("KUTOUTENKAKUTEI: %s\n", value);
+			log_info("KUTOUTENKAKUTEI: %s", value);
 			set_kutouten_kakutei(strcasecmp(value, "TRUE")==0);
 		} else if (strcasecmp(key, "KEYADD")==0) {
 			sscanf(value, "%[^:]:%s", keyname, mojiname);
 			kc = keyname_to_code(keyname);
 			mc = mojiname_to_code(mojiname);
 			if (kc != 0) {
-				printf("KEYADD: %s=%s\n", keyname, mojiname);
+				log_info("KEYADD: %s=%s", keyname, mojiname);
 				add_key_moji(kc, mc);
 			}
 		} else if (strcasecmp(key, "LKEYADD")==0) {
@@ -384,7 +385,7 @@ Boolean load_config(char* path)
 			kc = keyname_to_code(keyname);
 			mc = mojiname_to_code(mojiname);
 			if (kc != 0) {
-				printf("LKEYADD: %s=%s\n", keyname, mojiname);
+				log_info("LKEYADD: %s=%s", keyname, mojiname);
 				add_left_key_moji(kc, mc);
 			}
 
@@ -393,7 +394,7 @@ Boolean load_config(char* path)
 			kc = keyname_to_code(keyname);
 			mc = mojiname_to_code(mojiname);
 			if (kc != 0) {
-				printf("RKEYADD: %s=%s\n", keyname, mojiname);
+				log_info("RKEYADD: %s=%s", keyname, mojiname);
 				add_right_key_moji(kc, mc);
 			}
 		}
@@ -453,7 +454,7 @@ __u16 keyname_to_code(char* key_name){
 		}
 	}
 	if(key_name != NULL && *key_name != 0) {
-		printf("Unknown key name, %s\n", key_name);
+		log_warn("Unknown key name, %s", key_name);
 	}
 	return 0;
 }
@@ -467,7 +468,7 @@ int mojiname_to_code(char* moji_name){
 		}
 	}
 	if(moji_name != NULL && *moji_name != 0) {
-		printf("Unknown moji name, %s\n", moji_name);
+		log_warn("Unknown moji name, %s", moji_name);
 	}
 	return 0;
 }

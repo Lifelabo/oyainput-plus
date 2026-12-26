@@ -201,8 +201,9 @@ typedef struct KbdDevInfo {
 #define INPUT_EVENT_PATH  "/dev/input/"
 #define GREP_CMD "/bin/grep"
 
-#define die(str, args...) do { \
-		perror(str); \
+// log.h の log_error を使う。呼び出し側で log.h を include すること。
+#define die(fmt, args...) do { \
+		log_error(fmt, ##args); \
 		exit(EXIT_FAILURE); \
 	} while(0)
 
