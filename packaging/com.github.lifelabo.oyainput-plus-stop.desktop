@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Categories=Utility;
+Name=oyainput-plus: Stop
+Name[ja]=oyainput-plus: 停止
+Comment=Stop oyainput-plus
+Comment[ja]=oyainput-plus を終了します
+Exec=oyainput-plus --stop
+Icon=com.github.lifelabo.oyainput-plus
+Terminal=false
+NoDisplay=false
+Keywords=oyainput;oyainput-plus;thumb-shift;
+Keywords[ja]=oyainput;oyainput-plus;親指シフト;

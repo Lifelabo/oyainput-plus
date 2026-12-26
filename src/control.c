@@ -13,6 +13,30 @@
 #include "config.h"
 #include "control.h"
 #include "log.h"
+#include "notify.h"
+#include <stdarg.h>
+
+// ランチャーから実行されたとき (端末がないとき) は、結果を通知で知らせる
+static Boolean from_launcher = FALSE;
+
+// 結果を表示する。urgent ならエラーとして stderr に出す。notify なら端末がないとき通知も送る。
+static void report(Boolean urgent, Boolean notify, const char *fmt, ...)
+	__attribute__((format(printf, 3, 4)));
+static void report(Boolean urgent, Boolean notify, const char *fmt, ...) {
+	char msg[BUFSIZE];
+	va_list ap;
+	va_start(ap, fmt);
+	vsnprintf(msg, sizeof(msg), fmt, ap);
+	va_end(ap);
+	if (urgent) {
+		fprintf(stderr, "error: %s\n", msg);
+	} else {
+		printf("%s\n", msg);
+	}
+	if (from_launcher && (urgent || notify)) {
+		notify_send(urgent, msg);
+	}
+}
 
 struct passwd *resolve_target_user(const char *arg_user_name) {
 	uid_t ruid = getuid();
@@ -54,18 +78,18 @@ static void sleep_ms(long ms) {
 	nanosleep(&ts, NULL);
 }
 
-static void print_state(pid_t pid) {
-	printf("%s is running (pid %d): %s\n", PROGRAM_NAME, (int)pid,
+static void print_state(pid_t pid, Boolean notify) {
+	report(FALSE, notify, "%s is running (pid %d): %s", PROGRAM_NAME, (int)pid,
 		exist_file(PAUSE_FILE) ? "paused" : "active");
 }
 
 static int send_signal(pid_t pid, int sig) {
 	if (kill(pid, sig) != 0) {
 		if (errno == EPERM) {
-			fprintf(stderr, "error: Permission denied. %s (pid %d) is run by another user.\n",
+			report(TRUE, TRUE, "Permission denied. %s (pid %d) is run by another user.",
 				PROGRAM_NAME, (int)pid);
 		} else {
-			fprintf(stderr, "error: Cannot send signal to pid %d: %s\n", (int)pid, strerror(errno));
+			report(TRUE, TRUE, "Cannot send signal to pid %d: %s", (int)pid, strerror(errno));
 		}
 		return EXIT_FAILURE;
 	}
@@ -92,6 +116,7 @@ static int list_keyboards() {
 
 int run_control_command(COMMAND cmd) {
 	drop_privileges();
+	from_launcher = !isatty(STDOUT_FILENO);
 
 	if (cmd == CMD_LIST_KEYBOARDS) {
 		return list_keyboards();
@@ -99,14 +124,14 @@ int run_control_command(COMMAND cmd) {
 
 	pid_t pid;
 	if (find_running_pids(PROGRAM_NAME, &pid, 1) == 0) {
-		printf("%s is not running.\n", PROGRAM_NAME);
+		report(FALSE, TRUE, "%s is not running.", PROGRAM_NAME);
 		// --status は LSB の慣例に合わせて「停止中」を 3 で返す
 		return (cmd == CMD_STATUS) ? 3 : EXIT_FAILURE;
 	}
 
 	switch (cmd) {
 	case CMD_STATUS:
-		print_state(pid);
+		print_state(pid, TRUE);
 		return EXIT_SUCCESS;
 
 	case CMD_STOP:
@@ -121,7 +146,7 @@ int run_control_command(COMMAND cmd) {
 				return EXIT_SUCCESS;
 			}
 		}
-		fprintf(stderr, "error: %s (pid %d) did not stop.\n", PROGRAM_NAME, (int)pid);
+		report(TRUE, TRUE, "%s (pid %d) did not stop.", PROGRAM_NAME, (int)pid);
 		return EXIT_FAILURE;
 
 	case CMD_PAUSE:
@@ -132,7 +157,7 @@ int run_control_command(COMMAND cmd) {
 			return EXIT_FAILURE;
 		}
 		sleep_ms(200); // 状態が反映されるのを待つ
-		print_state(pid);
+		print_state(pid, FALSE); // 通知は動作中のプロセスが送る
 		return EXIT_SUCCESS;
 	}
 

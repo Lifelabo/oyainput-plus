@@ -18,6 +18,7 @@
 #include "oyastate.h"
 #include "log.h"
 #include "control.h"
+#include "notify.h"
 
 
 
@@ -31,6 +32,10 @@ static int paused = 0;
 static int imtype = IMTYPE_NONE; // (0: none, 1:fcitx5, 2:ibus, 3:uim, 4:fcitx)
 static __u16 on_keycode = 0;
 static __u16 off_keycode = 0;
+static __u16 emergency_keycode = KEY_ESC; // Ctrl+Alt+Shift+このキーで緊急停止 (0で無効)
+
+// 緊急停止のときの終了コード (loop.sh などが再起動しないように、異常終了の 1 と区別する)
+#define EXIT_EMERGENCY 2
 static char keyboardname[BUFSIZE+1] = {};
 
 void create_pause_file() {
@@ -130,6 +135,10 @@ void set_offkey(__u16 kc){
 	off_keycode = kc;
 }
 
+void set_emergency_key(__u16 kc) {
+	emergency_keycode = kc;
+}
+
 void set_inputdevice_path(char* new_devpath) {
 	log_info("keyboard device: %s", new_devpath);
 	strncpy(devpath, new_devpath, BUFSIZE-1);
@@ -155,17 +164,23 @@ void on_sigtoggle(int signal) {
 	pause_request = 3;
 }
 
-void set_paused(int new_paused) {
+// notify が真なら、端末がないときデスクトップ通知も送る
+// (ONKEY/OFFKEY は頻繁に押すので通知しない)
+void set_paused(int new_paused, Boolean notify) {
 	if (paused == new_paused) {
 		return;
 	}
 	paused = new_paused;
 	if (paused) {
 		create_pause_file();
-		log_info("paused.");
 	} else {
 		remove_pause_file();
-		log_info("restarted.");
+	}
+	const char *msg = paused ? "paused." : "restarted.";
+	if (notify) {
+		log_notify("%s", msg);
+	} else {
+		log_info("%s", msg);
 	}
 }
 
@@ -177,9 +192,9 @@ void handle_pause_request() {
 	}
 	pause_request = 0;
 	switch (req) {
-	case 1: set_paused(1); break;
-	case 2: set_paused(0); break;
-	case 3: set_paused(!paused); break;
+	case 1: set_paused(1, TRUE); break;
+	case 2: set_paused(0, TRUE); break;
+	case 3: set_paused(!paused, TRUE); break;
 	}
 }
 
@@ -215,6 +230,54 @@ void close_app(int fdi, int fdo) {
 	close(fdi);
 	close(fdo);
 	close_oya_state();
+	remove_pause_file();
+}
+
+// 緊急停止の判定用に、左右の Ctrl/Alt/Shift の押下状態を記録する
+#define MOD_CTRL  0x03
+#define MOD_ALT   0x0c
+#define MOD_SHIFT 0x30
+static int modifier_state = 0;
+
+static void update_modifier_state(__u16 code, int value) {
+	int bit = 0;
+	switch (code) {
+	case KEY_LEFTCTRL:   bit = 0x01; break;
+	case KEY_RIGHTCTRL:  bit = 0x02; break;
+	case KEY_LEFTALT:    bit = 0x04; break;
+	case KEY_RIGHTALT:   bit = 0x08; break;
+	case KEY_LEFTSHIFT:  bit = 0x10; break;
+	case KEY_RIGHTSHIFT: bit = 0x20; break;
+	default: return;
+	}
+	if (value == 1) {
+		modifier_state |= bit;
+	} else if (value == 0) {
+		modifier_state &= ~bit;
+	}
+}
+
+static Boolean is_emergency_key(struct input_event *ie) {
+	return emergency_keycode != 0 && ie->type == EV_KEY && ie->value == 1 &&
+		ie->code == emergency_keycode &&
+		(modifier_state & MOD_CTRL) && (modifier_state & MOD_ALT) && (modifier_state & MOD_SHIFT);
+}
+
+// 緊急停止: 押されている修飾キーを離した状態にしてから、キーボードを解放して終了する
+static void emergency_stop(int fdi, int fdo) {
+	static const __u16 mods[] = {KEY_LEFTCTRL, KEY_RIGHTCTRL, KEY_LEFTALT,
+		KEY_RIGHTALT, KEY_LEFTSHIFT, KEY_RIGHTSHIFT};
+	for (size_t i = 0; i < sizeof(mods) / sizeof(mods[0]); i++) {
+		send_event(EV_KEY, mods[i], 0);
+	}
+	send_event(EV_SYN, SYN_REPORT, 0);
+	close_app(fdi, fdo);
+	const char *msg = "Emergency stop key was pressed. " PROGRAM_NAME " stopped.";
+	log_warn("%s", msg);
+	if (!log_has_terminal()) {
+		notify_send(TRUE, msg);
+	}
+	exit(EXIT_EMERGENCY);
 }
 
 void create_user_input() {
@@ -361,6 +424,21 @@ int main(int argc, char *argv[]) {
 		return run_control_command(cmd);
 	}
 
+	// 通知やエラーの対象ユーザーを先に決める
+	struct passwd *pw = resolve_target_user(arg_user_name);
+	notify_set_user(pw->pw_uid, pw->pw_gid);
+
+	char confpath[BUFSIZE+1] = {};
+	if (snprintf(confpath, sizeof(confpath), "%s/.oyainputconf", pw->pw_dir) >= (int)sizeof(confpath)) {
+		die("Home directory path is too long.");
+	}
+	if (autostart && ! exist_file(confpath)) {
+		// 全ユーザー向けの自動起動では、設定ファイルのないユーザーでは何もしない
+		log_info("%s does not exist. not starting. (to enable: " PROGRAM_NAME " --init-config)",
+			confpath);
+		return EXIT_SUCCESS;
+	}
+
 	// check duplicate running
 	if (exist_previous()) {
 		die(PROGRAM_NAME " is already running! (stop it: " PROGRAM_NAME " --stop)");
@@ -381,22 +459,11 @@ int main(int argc, char *argv[]) {
 	remove_pause_file();
 
 
-	struct passwd *pw = resolve_target_user(arg_user_name);
-
 	set_imtype_default();
 
-	char confpath[BUFSIZE+1] = {};
-	strncpy(confpath, pw->pw_dir, BUFSIZE);
-	strcat(confpath, "/.oyainputconf");
 
 	// load config file.
 	if (! exist_file(confpath)) {
-		if (autostart) {
-			// 全ユーザー向けの自動起動では、設定ファイルのないユーザーでは起動しない
-			log_info("%s does not exist. not starting. (to enable: " PROGRAM_NAME " --init-config)",
-				confpath);
-			return EXIT_SUCCESS;
-		}
 		if (create_config_as_user(confpath, pw, NULL)) {
 			log_info("Config file created: %s", confpath);
 		} else {
@@ -504,10 +571,10 @@ int main(int argc, char *argv[]) {
 	if (daemon_mode) {
 		daemonize(verbose);
 	}
-	if (isatty(STDOUT_FILENO)) {
+	if (log_has_terminal()) {
 		log_info(PROGRAM_NAME " running...(CTRL+C to exit)");
 	} else {
-		log_info(PROGRAM_NAME " running...");
+		log_notify(PROGRAM_NAME " started.");
 	}
 
 	sigset_t sigset;
@@ -540,6 +607,13 @@ int main(int argc, char *argv[]) {
 			log_error("Failed to read keyboard device %s: %s", devpath, strerror(errno));
 			close_app(fdi, fdo);
 			exit( EXIT_FAILURE );
+		}
+
+		if (ie.type == EV_KEY) {
+			update_modifier_state(ie.code, ie.value);
+			if (is_emergency_key(&ie)) {
+				emergency_stop(fdi, fdo); // 戻らない
+			}
 		}
 
 		switch(ie.code) {
@@ -592,7 +666,7 @@ int main(int argc, char *argv[]) {
 		case KEY_PAUSE:
 			if (ie.value == 1) {
 				on_otherkey_down(ie.code);
-				set_paused(!paused);
+				set_paused(!paused, TRUE);
 			}
 			write(fdo, &ie, sizeof(ie));
 			break;
@@ -605,12 +679,12 @@ int main(int argc, char *argv[]) {
 
 			if (ie.value == 1) {
 				if (paused && on_keycode != 0 && ie.code == on_keycode) {
-					set_paused(0);
+					set_paused(0, FALSE);
 					write(fdo, &ie, sizeof(ie));
 					break;
 				}
 				if (! paused && off_keycode != 0 && ie.code == off_keycode) {
-					set_paused(1);
+					set_paused(1, FALSE);
 					write(fdo, &ie, sizeof(ie));
 					break;
 				}
@@ -672,6 +746,6 @@ int main(int argc, char *argv[]) {
 	}
 
 	close_app(fdi,fdo);
-	log_info(PROGRAM_NAME " terminated.");
+	log_notify(PROGRAM_NAME " stopped.");
 	return EXIT_SUCCESS;
 }

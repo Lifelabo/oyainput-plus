@@ -15,6 +15,7 @@
 #include "config.h"
 #include "functions.h"
 #include "log.h"
+#include "notify.h"
 
 
 KEYNAMECODE keyNameCodeTable[] = {
@@ -375,6 +376,20 @@ Boolean load_config(char* path)
 		}else if (strcasecmp(key, "KUTOUTENKAKUTEI")==0) {
 			log_info("KUTOUTENKAKUTEI: %s", value);
 			set_kutouten_kakutei(strcasecmp(value, "TRUE")==0);
+		} else if (strcasecmp(key, "NOTIFY")==0) {
+			log_info("NOTIFY: %s", value);
+			notify_set_enabled(strcasecmp(value, "FALSE")!=0);
+		} else if (strcasecmp(key, "EMERGENCYKEY")==0) {
+			if (strcasecmp(value, "NONE")==0) {
+				log_info("EMERGENCYKEY: NONE");
+				set_emergency_key(0);
+			} else {
+				kc = keyname_to_code(value);
+				if (kc != 0) {
+					log_info("EMERGENCYKEY: Ctrl+Alt+Shift+%s", value);
+					set_emergency_key(kc);
+				}
+			}
 		} else if (strcasecmp(key, "KEYADD")==0) {
 			sscanf(value, "%[^:]:%s", keyname, mojiname);
 			kc = keyname_to_code(keyname);
@@ -450,6 +465,12 @@ Boolean save_config(char *path, const char *keyboardname)
 	fprintf(fp, "\n");
 	fprintf(fp, "# 句読点(@キーの「、」、qキーの「。」)の後にCtrl+Mを出力して確定する(TRUE/FALSE)\n");
 	fprintf(fp, "#KUTOUTENKAKUTEI=FALSE\n");
+	fprintf(fp, "\n");
+	fprintf(fp, "# 起動・終了・一時停止をデスクトップ通知で知らせる(TRUE/FALSE)。エラーは常に通知する\n");
+	fprintf(fp, "#NOTIFY=TRUE\n");
+	fprintf(fp, "\n");
+	fprintf(fp, "# 緊急停止キー。Ctrl+Alt+Shift+このキーで oyainput-plus を終了する(NONEで無効)\n");
+	fprintf(fp, "#EMERGENCYKEY=ESC\n");
 	fprintf(fp, "\n");
 
 	if (fclose(fp) != 0) {

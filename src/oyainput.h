@@ -10,4 +10,5 @@ int get_imtype();
 void set_inputdevice_path(char * new_devpath);
 void set_onkey(__u16 kc);
 void set_offkey(__u16 kc);
+void set_emergency_key(__u16 kc);
 

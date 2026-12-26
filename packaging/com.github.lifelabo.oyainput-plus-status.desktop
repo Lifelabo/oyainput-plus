@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Categories=Utility;
+Name=oyainput-plus: Status
+Name[ja]=oyainput-plus: 状態を表示
+Comment=Show whether oyainput-plus is running
+Comment[ja]=oyainput-plus が動作中か、一時停止中かを通知で表示します
+Exec=oyainput-plus --status
+Icon=com.github.lifelabo.oyainput-plus
+Terminal=false
+NoDisplay=false
+Keywords=oyainput;oyainput-plus;thumb-shift;
+Keywords[ja]=oyainput;oyainput-plus;親指シフト;

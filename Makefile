@@ -24,6 +24,8 @@ AUTOSTART_DIR := /etc/xdg/autostart
 
 APP_ID := com.github.lifelabo.oyainput-plus
 DESKTOP_FILE := packaging/$(APP_ID).desktop
+# 状態表示・一時停止/再開・停止のランチャー
+LAUNCHERS := status toggle stop
 AUTOSTART_FILE := packaging/autostart/$(APP_ID).desktop
 ICON_FILE := packaging/$(APP_ID).svg
 
@@ -53,6 +55,9 @@ install: check-root $(TARGET)
 		chmod 4755 $(INST_LIB_DIR)/$(TARGET); fi
 	ln -s -f $(INST_LIB_DIR)/$(TARGET) $(DESTDIR)$(INST_BIN_DIR)/$(TARGET)
 	install -D -m 644 $(DESKTOP_FILE) $(DESTDIR)$(APPS_DIR)/$(APP_ID).desktop
+	for l in $(LAUNCHERS); do \
+		install -D -m 644 packaging/$(APP_ID)-$$l.desktop $(DESTDIR)$(APPS_DIR)/$(APP_ID)-$$l.desktop || exit 1; \
+	done
 	install -D -m 644 $(ICON_FILE) $(DESTDIR)$(ICON_DIR)/$(APP_ID).svg
 	install -D -m 644 $(AUTOSTART_FILE) $(DESTDIR)$(AUTOSTART_DIR)/$(APP_ID).desktop
 	@if [ -z "$(DESTDIR)" ]; then $(MAKE) --no-print-directory post-install; fi
@@ -84,6 +89,7 @@ uninstall: check-root
 	rm -f $(DESTDIR)$(INST_BIN_DIR)/$(TARGET)
 	rm -rf $(DESTDIR)$(INST_LIB_DIR)
 	rm -f $(DESTDIR)$(APPS_DIR)/$(APP_ID).desktop
+	for l in $(LAUNCHERS); do rm -f $(DESTDIR)$(APPS_DIR)/$(APP_ID)-$$l.desktop; done
 	rm -f $(DESTDIR)$(ICON_DIR)/$(APP_ID).svg
 	rm -f $(DESTDIR)$(AUTOSTART_DIR)/$(APP_ID).desktop
 	@echo "uninstall success."
