@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 #include <errno.h>
 #include <ctype.h>
+#include <dirent.h>
 
 #include "common.h"
 #include "oyainput.h"
@@ -15,28 +16,50 @@
 
 static char cmd_buffer[BUFSIZE] = {};
 
+// /proc を調べて、プロセス名(comm)が name のプロセスを探す。自分自身は除く。
+// 見つかった数を返し、pids には最大 max 個まで格納する。
+int find_running_pids(const char *name, pid_t *pids, int max) {
+	DIR *dir = opendir("/proc");
+	if (dir == NULL) {
+		return 0;
+	}
+	pid_t self = getpid();
+	int count = 0;
+	struct dirent *ent;
+	while ((ent = readdir(dir)) != NULL) {
+		if (!isdigit((unsigned char)ent->d_name[0])) {
+			continue;
+		}
+		pid_t pid = (pid_t)atoi(ent->d_name);
+		if (pid <= 0 || pid == self) {
+			continue;
+		}
+		char path[64];
+		snprintf(path, sizeof(path), "/proc/%d/comm", (int)pid);
+		FILE *fp = fopen(path, "r");
+		if (fp == NULL) {
+			continue;
+		}
+		char comm[64] = {};
+		if (fgets(comm, sizeof(comm), fp) != NULL) {
+			comm[strcspn(comm, "\n")] = 0;
+			if (strcmp(comm, name) == 0) {
+				if (count < max) {
+					pids[count] = pid;
+				}
+				count++;
+			}
+		}
+		fclose(fp);
+	}
+	closedir(dir);
+	return count;
+}
+
 // check duplicate process
 Boolean exist_previous(){
-	const int BUF = 120;
-	char buff[BUF+1];
-	memset(buff, 0, BUF+1);
-	char splchr[] = " ";
-	char *tok;
-	int pid_cnt = 0;
-
-	FILE* pipe = popen("pidof oyainput", "r");
-	if (pipe == NULL) {
-		return FALSE;
-	}
-	fgets(buff, BUF, pipe);
-	tok = strtok(buff, splchr);
-
-	while(tok != NULL) {
-		pid_cnt++;
-		tok = strtok(NULL, splchr);
-	}
-	pclose(pipe);
-	return (pid_cnt >= 2);
+	pid_t pid;
+	return find_running_pids(PROGRAM_NAME, &pid, 1) > 0;
 }
 
 Boolean send_event(int type, int code, int value) {
@@ -224,45 +247,55 @@ Boolean exist_file(char *path) {
 	return TRUE;
 }
 
+// /proc/bus/input/devices のイベントビット(EV=)がキーボードを表すか
+static Boolean is_keyboard_ev(unsigned long ev) {
+	// EV_SYN|EV_KEY|EV_MSC(|EV_LED|EV_REP) を持つデバイス
+	return ev == 0x120013 || ev == 0x12001f || ev == 0x100013 || ev == 0x10001f;
+}
+
+// /proc/bus/input/devices からキーボードを探す
 Boolean find_kbdevent_info(KBDDEVINFO *devs, int* devcnt, int maxdevs) {
-	char cmd[] = GREP_CMD " -E 'Name=|Handlers|EV=' /proc/bus/input/devices | "\
-		GREP_CMD " -B2 -- 'EV=1[02]001[3Ff]' | " GREP_CMD " -v '^--$'";
+	char line[BUFSIZE+1];
+	char name[BUFSIZE] = {};
+	char devno[8] = {};
 
-	char buff1[BUFSIZE+1] = {};
-	char buff2[BUFSIZE+1] = {};
-	char buff3[BUFSIZE+1] = {};
 	memset(devs, 0, sizeof(KBDDEVINFO) * maxdevs);
-	KBDDEVINFO *devp = devs;
-
-	char *sp;
 	*devcnt = 0;
 
-	FILE* pipe = popen(cmd, "r");
-	if (pipe == NULL) {
+	FILE *fp = fopen("/proc/bus/input/devices", "r");
+	if (fp == NULL) {
 		return FALSE;
 	}
-	do {
-		memset(buff1, 0, BUFSIZE);
-		memset(buff2, 0, BUFSIZE);
-		memset(buff3, 0, BUFSIZE);
-		if (! fgets(buff1, BUFSIZE, pipe)) break;
-		if (! fgets(buff2, BUFSIZE, pipe)) break;
-		if (! fgets(buff3, BUFSIZE, pipe)) break;
-
-		sp = strstr(buff1, "Name=");
-		if (! sp) break;
-		strncpy(devp->name, sp+6, strlen(sp+6)-2); // 2 means double quote + line feed
-
-		sp = strstr(buff2, "event");
-		if (! sp) break;
-		strncpy(devp->devno, sp + 5, 2);
-		if (!isdigit(devp->devno[1])) {
-			devp->devno[1] = 0;
+	while (fgets(line, sizeof(line), fp) != NULL) {
+		if (line[0] == '\n') {
+			// デバイスの区切り
+			name[0] = 0;
+			devno[0] = 0;
+		} else if (strncmp(line, "N: Name=\"", 9) == 0) {
+			strncpy(name, line + 9, sizeof(name) - 1);
+			name[strcspn(name, "\"\n")] = 0;
+		} else if (strncmp(line, "H: Handlers=", 12) == 0) {
+			char *sp = strstr(line, "event");
+			devno[0] = 0;
+			if (sp != NULL) {
+				sp += 5;
+				int i = 0;
+				while (isdigit((unsigned char)sp[i]) && i < (int)sizeof(devno) - 1) {
+					devno[i] = sp[i];
+					i++;
+				}
+				devno[i] = 0;
+			}
+		} else if (strncmp(line, "B: EV=", 6) == 0) {
+			unsigned long ev = strtoul(line + 6, NULL, 16);
+			if (is_keyboard_ev(ev) && name[0] != 0 && devno[0] != 0 && *devcnt < maxdevs) {
+				KBDDEVINFO *devp = &devs[*devcnt];
+				strncpy(devp->name, name, sizeof(devp->name) - 1);
+				strncpy(devp->devno, devno, sizeof(devp->devno) - 1);
+				*devcnt = (*devcnt) + 1;
+			}
 		}
-		*devcnt = (*devcnt) + 1;
-		devp++;
-	} while(devp - devs < maxdevs);
-
-	pclose(pipe);
+	}
+	fclose(fp);
 	return TRUE;
 }

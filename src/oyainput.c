@@ -5,8 +5,10 @@
 #include <linux/input.h>
 #include <linux/uinput.h>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <signal.h>
 #include <pwd.h>
+#include <grp.h>
 #include <errno.h>
 
 #include "common.h"
@@ -15,8 +17,8 @@
 #include "config.h"
 #include "oyastate.h"
 #include "log.h"
+#include "control.h"
 
-#define PAUSE_FILE  "/tmp/oyainput-paused"
 
 
 
@@ -32,7 +34,7 @@ static __u16 off_keycode = 0;
 static char keyboardname[BUFSIZE+1] = {};
 
 void create_pause_file() {
-	int fd = open(PAUSE_FILE, O_CREAT | O_WRONLY, 0644);
+	int fd = open(PAUSE_FILE, O_CREAT | O_WRONLY | O_NOFOLLOW, 0644);
 	if (fd >= 0) close(fd);
 }
 
@@ -231,7 +233,7 @@ void create_user_input() {
 
 	struct uinput_user_dev uidev;
 	memset(&uidev, 0, sizeof(uidev));
-	snprintf(uidev.name, UINPUT_MAX_NAME_SIZE, "oyainput");
+	snprintf(uidev.name, UINPUT_MAX_NAME_SIZE, PROGRAM_NAME);
 	uidev.id.bustype = BUS_USB;
 	uidev.id.vendor  = 0x1;
 	uidev.id.product = 0x1;
@@ -243,10 +245,61 @@ void create_user_input() {
 }
 
 void print_usage() {
-	printf("Usage: oyainput [options] [username]\n");
-	printf("  -v, --verbose  print debug messages (terminal only)\n");
-	printf("  -h, --help     show this help\n");
+	printf("Usage: " PROGRAM_NAME " [options] [username]\n");
+	printf("\n");
+	printf("Run (default: foreground):\n");
+	printf("  -d, --daemon          run in background\n");
+	printf("  -v, --verbose         print debug messages (terminal only)\n");
+	printf("\n");
+	printf("Control a running " PROGRAM_NAME ":\n");
+	printf("  --status              show whether it is running and paused/active\n");
+	printf("  --stop                stop it\n");
+	printf("  --pause               pause thumb-shift input\n");
+	printf("  --resume              resume thumb-shift input\n");
+	printf("  --toggle              toggle pause/resume\n");
+	printf("\n");
+	printf("Setup:\n");
+	printf("  --init-config [user]  create ~/.oyainputconf if it does not exist\n");
+	printf("  --list-keyboards      list detected keyboards\n");
+	printf("  -h, --help            show this help\n");
 }
+
+// 端末から切り離してバックグラウンドで動く
+static void daemonize(Boolean verbose) {
+	pid_t pid = fork();
+	if (pid < 0) {
+		die("fork: %s", strerror(errno));
+	}
+	if (pid > 0) {
+		// 親プロセス: 子プロセスにファイルディスクリプタを任せて終了する
+		printf(PROGRAM_NAME " started in background (pid %d).\n", (int)pid);
+		_exit(EXIT_SUCCESS);
+	}
+	if (setsid() < 0) {
+		die("setsid: %s", strerror(errno));
+	}
+	if (chdir("/") != 0) {
+		die("chdir: %s", strerror(errno));
+	}
+	int fd = open("/dev/null", O_RDWR);
+	if (fd >= 0) {
+		dup2(fd, STDIN_FILENO);
+		dup2(fd, STDOUT_FILENO);
+		dup2(fd, STDERR_FILENO);
+		if (fd > STDERR_FILENO) close(fd);
+	}
+	log_init(verbose, FALSE); // 端末がなくなったので syslog に切り替わる
+}
+
+static struct { const char *opt; COMMAND cmd; } command_options[] = {
+	{"--status", CMD_STATUS},
+	{"--stop", CMD_STOP},
+	{"--pause", CMD_PAUSE},
+	{"--resume", CMD_RESUME},
+	{"--toggle", CMD_TOGGLE},
+	{"--list-keyboards", CMD_LIST_KEYBOARDS},
+	{"--init-config", CMD_INIT_CONFIG},
+};
 
 int main(int argc, char *argv[]) {
 
@@ -254,10 +307,28 @@ int main(int argc, char *argv[]) {
 	setvbuf(stdout, (char*)NULL, _IONBF, 0);
 
 	Boolean verbose = FALSE;
+	Boolean daemon_mode = FALSE;
+	COMMAND cmd = CMD_RUN;
 	const char *arg_user_name = NULL;
 	for (int i = 1; i < argc; i++) {
+		Boolean matched = FALSE;
+		for (size_t j = 0; j < sizeof(command_options) / sizeof(command_options[0]); j++) {
+			if (strcmp(argv[i], command_options[j].opt) == 0) {
+				if (cmd != CMD_RUN) {
+					fprintf(stderr, "error: only one command option can be given.\n");
+					return EXIT_FAILURE;
+				}
+				cmd = command_options[j].cmd;
+				matched = TRUE;
+			}
+		}
+		if (matched) {
+			continue;
+		}
 		if (strcmp(argv[i], "-v") == 0 || strcmp(argv[i], "--verbose") == 0) {
 			verbose = TRUE;
+		} else if (strcmp(argv[i], "-d") == 0 || strcmp(argv[i], "--daemon") == 0) {
+			daemon_mode = TRUE;
 		} else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
 			print_usage();
 			return EXIT_SUCCESS;
@@ -265,15 +336,34 @@ int main(int argc, char *argv[]) {
 			fprintf(stderr, "error: unknown option: %s\n", argv[i]);
 			print_usage();
 			return EXIT_FAILURE;
-		} else {
+		} else if (arg_user_name == NULL) {
 			arg_user_name = argv[i];
+		} else {
+			fprintf(stderr, "error: too many arguments: %s\n", argv[i]);
+			return EXIT_FAILURE;
 		}
 	}
-	log_init(verbose);
+	log_init(verbose, cmd != CMD_RUN);
+
+	if (cmd == CMD_INIT_CONFIG) {
+		return init_config(arg_user_name);
+	}
+	if (cmd != CMD_RUN) {
+		if (arg_user_name != NULL) {
+			fprintf(stderr, "error: username cannot be used with this option.\n");
+			return EXIT_FAILURE;
+		}
+		return run_control_command(cmd);
+	}
 
 	// check duplicate running
 	if (exist_previous()) {
-		die("oyainput is already running!");
+		die(PROGRAM_NAME " is already running! (stop it: " PROGRAM_NAME " --stop)");
+	}
+	pid_t original_pid;
+	if (find_running_pids(ORIGINAL_PROGRAM_NAME, &original_pid, 1) > 0) {
+		die("The original oyainput is running (pid %d). Stop it first: pkill -x oyainput",
+			(int)original_pid);
 	}
 
 	uid_t euid = geteuid();
@@ -286,17 +376,7 @@ int main(int argc, char *argv[]) {
 	remove_pause_file();
 
 
-	char user_name[BUFSIZE+1] = {};
-	if (getenv("USER")) {
-		strncpy(user_name, getenv("USER"), BUFSIZE);
-	}
-	if (arg_user_name != NULL) {
-		strncpy(user_name, arg_user_name, BUFSIZE);
-	}
-	struct passwd *pw = getpwnam(user_name);
-	if (pw==NULL) {
-		die("Invalid user name: %s", user_name);
-	}
+	struct passwd *pw = resolve_target_user(arg_user_name);
 
 	set_imtype_default();
 
@@ -306,9 +386,17 @@ int main(int argc, char *argv[]) {
 
 	// load config file.
 	if (! exist_file(confpath)) {
-		save_config(confpath);
+		if (create_config_as_user(confpath, pw)) {
+			log_info("Config file created: %s", confpath);
+		} else {
+			log_warn("Cannot create config file: %s", confpath);
+		}
 	}
 
+	struct stat st;
+	if (stat(confpath, &st) == 0 && (st.st_mode & S_IWOTH)) {
+		log_warn("%s is writable by everyone. fix it: chmod 644 %s", confpath, confpath);
+	}
 	log_info("Load config: %s", confpath);
 	if(! load_config(confpath)) {
 		die("Cannot load config file! %s", confpath);
@@ -347,7 +435,8 @@ int main(int argc, char *argv[]) {
 		if (usedevno < 0) {
 			// 端末がない(自動起動など)ときは入力を待たずに先頭のキーボードを使う
 			log_warn("KEYBOARDNAME is not set. use keyboard '%s'. "
-				"set KEYBOARDNAME in ~/.oyainputconf to choose another one.", devs[0].name);
+				"set KEYBOARDNAME in ~/.oyainputconf to choose another one "
+				"(see: " PROGRAM_NAME " --list-keyboards).", devs[0].name);
 		}
 		if (usedevno < 0 || usedevno > devcnt - 1) {
 			usedevno = 0;
@@ -355,9 +444,7 @@ int main(int argc, char *argv[]) {
 	} else {
 		usedevno = 0;
 	}
-	strcpy(devpath, INPUT_EVENT_PATH);
-	strcat(devpath, "event");
-	strncat(devpath, devs[usedevno].devno, 2);
+	snprintf(devpath, sizeof(devpath), "%sevent%s", INPUT_EVENT_PATH, devs[usedevno].devno);
 
 	if (get_imtype() == IMTYPE_FCITX5 &&
 		0 != system("type fcitx5-remote > /dev/null")) {
@@ -377,14 +464,20 @@ int main(int argc, char *argv[]) {
 		die("Failed to open keyboard device event file! %s: %s", devpath, strerror(errno));
 	}
 	sleep(1); // DO NOT DELETE. need to intialize ioctl
-	ioctl(fdi, EVIOCGRAB, 1); // start hook keyboard device
+	if (ioctl(fdi, EVIOCGRAB, 1) != 0) { // start hook keyboard device
+		die("Cannot grab keyboard %s: %s (is another program using it?)", devpath, strerror(errno));
+	}
 
 	create_user_input();
 	set_signal_handler();
 
 	// set userid to current user(this program must be run by root privilege)
-	setuid(pw->pw_uid);
-	seteuid(euid);
+	// グループも対象ユーザーに切り替える (sudo で起動したとき root グループのままにしない)
+	if (initgroups(pw->pw_name, pw->pw_gid) != 0 || setgid(pw->pw_gid) != 0 ||
+		setuid(pw->pw_uid) != 0) {
+		close_app(fdi, fdo);
+		die("Failed to switch to user %s: %s", pw->pw_name, strerror(errno));
+	}
 
 	fd_set rfds;
 	//struct timeval tv;
@@ -397,10 +490,13 @@ int main(int argc, char *argv[]) {
 	OYAYUBI_EVENT oe;
 
 	do_terminate = 0;
+	if (daemon_mode) {
+		daemonize(verbose);
+	}
 	if (isatty(STDOUT_FILENO)) {
-		log_info("oyainput running...(CTRL+C to exit)");
+		log_info(PROGRAM_NAME " running...(CTRL+C to exit)");
 	} else {
-		log_info("oyainput running...");
+		log_info(PROGRAM_NAME " running...");
 	}
 
 	sigset_t sigset;
@@ -565,6 +661,6 @@ int main(int argc, char *argv[]) {
 	}
 
 	close_app(fdi,fdo);
-	log_info("oyainput terminated.");
+	log_info(PROGRAM_NAME " terminated.");
 	return EXIT_SUCCESS;
 }

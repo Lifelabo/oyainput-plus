@@ -193,13 +193,19 @@ typedef struct MojiNameCode {
 
 typedef struct KbdDevInfo {
     char name[BUFSIZE];
-    char devno[3];
+    char devno[8];
 } KBDDEVINFO;
 
 
 // standard path
 #define INPUT_EVENT_PATH  "/dev/input/"
-#define GREP_CMD "/bin/grep"
+
+// プログラム名 (プロセス名、syslog のタグ、uinput デバイス名に使う。15文字以内)
+#define PROGRAM_NAME "oyainput-plus"
+// 本家 oyainput のプロセス名 (同時に動かすとキーボードを取り合うため検出する)
+#define ORIGINAL_PROGRAM_NAME "oyainput"
+// 一時停止中に存在するファイル
+#define PAUSE_FILE "/tmp/oyainput-plus-paused"
 
 // log.h の log_error を使う。呼び出し側で log.h を include すること。
 #define die(fmt, args...) do { \

@@ -3,19 +3,19 @@
 #include <unistd.h>
 #include <syslog.h>
 
-#include "log.h"
+#include <linux/input.h> // common.h が __u16 を使う
 
-#define TRUE 1
-#define FALSE 0
+#include "common.h"
+#include "log.h"
 
 static int use_tty = TRUE;
 static int verbose = FALSE;
 
-void log_init(int is_verbose) {
+void log_init(int is_verbose, int force_terminal) {
 	verbose = is_verbose;
-	use_tty = isatty(STDOUT_FILENO);
+	use_tty = force_terminal || isatty(STDOUT_FILENO);
 	if (!use_tty) {
-		openlog("oyainput", LOG_PID, LOG_USER);
+		openlog(PROGRAM_NAME, LOG_PID, LOG_USER);
 	}
 }
 

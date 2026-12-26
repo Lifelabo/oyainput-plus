@@ -5,6 +5,9 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <signal.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <pwd.h>
 
 #include "common.h"
 #include "oyainput.h"
@@ -403,10 +406,16 @@ Boolean load_config(char* path)
 	return TRUE;
 }
 
+// 設定ファイルを新規作成する。既に存在する場合やシンボリックリンクの場合は失敗する。
 Boolean save_config(char *path)
 {
 	FILE *fp;
-	if ((fp = fopen(path, "w")) == NULL) {
+	int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0644);
+	if (fd < 0) {
+		return FALSE;
+	}
+	if ((fp = fdopen(fd, "w")) == NULL) {
+		close(fd);
 		return FALSE;
 	}
 	fprintf(fp, "#キーボード名\n");
@@ -438,10 +447,34 @@ Boolean save_config(char *path)
 	fprintf(fp, "#KUTOUTENKAKUTEI=FALSE\n");
 	fprintf(fp, "\n");
 
-	fclose(fp);
-
-	chmod(path, 0666);
+	if (fclose(fp) != 0) {
+		return FALSE;
+	}
 	return TRUE;
+}
+
+// pw のユーザー権限で設定ファイルを作る。ファイルの所有者はそのユーザーになる。
+// root で動いているときも、ユーザーのホームディレクトリへは root として書き込まない。
+Boolean create_config_as_user(char *path, struct passwd *pw)
+{
+	uid_t old_euid = geteuid();
+	gid_t old_egid = getegid();
+	Boolean ok = FALSE;
+
+	if (setegid(pw->pw_gid) != 0 && getegid() != pw->pw_gid) {
+		return FALSE;
+	}
+	if (seteuid(pw->pw_uid) != 0 && geteuid() != pw->pw_uid) {
+		setegid(old_egid);
+		return FALSE;
+	}
+	ok = save_config(path);
+	if (seteuid(old_euid) != 0 || setegid(old_egid) != 0) {
+		// 権限を元に戻せないときは続行しない
+		log_error("Failed to restore privileges.");
+		exit(EXIT_FAILURE);
+	}
+	return ok;
 }
 
 

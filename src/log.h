@@ -11,7 +11,8 @@
 #define OYAINPUT_LOG_H
 
 // common.h にはインクルードガードがないため、ここでは include しない (Boolean は int)
-void log_init(int verbose);
+// force_terminal: 端末がなくても標準出力/標準エラーに出す (--status などのコマンド用)
+void log_init(int verbose, int force_terminal);
 int log_is_verbose();
 void log_info(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void log_warn(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
