@@ -407,7 +407,8 @@ Boolean load_config(char* path)
 }
 
 // 設定ファイルを新規作成する。既に存在する場合やシンボリックリンクの場合は失敗する。
-Boolean save_config(char *path)
+// keyboardname が空でなければ KEYBOARDNAME として書き込む。
+Boolean save_config(char *path, const char *keyboardname)
 {
 	FILE *fp;
 	int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0644);
@@ -418,8 +419,12 @@ Boolean save_config(char *path)
 		close(fd);
 		return FALSE;
 	}
-	fprintf(fp, "#キーボード名\n");
-	fprintf(fp, "#KEYBOARDNAME=XXXX\n");
+	fprintf(fp, "# キーボード名 (oyainput-plus --list-keyboards で一覧を表示)\n");
+	if (keyboardname != NULL && keyboardname[0] != 0) {
+		fprintf(fp, "KEYBOARDNAME=%s\n", keyboardname);
+	} else {
+		fprintf(fp, "#KEYBOARDNAME=XXXX\n");
+	}
 	fprintf(fp, "\n");
 	fprintf(fp, "# 左親指キー　(スペースキー＝SPACE, 無変換キー＝MUHENKAN)\n");
 	fprintf(fp, "LOYAKEY=SPACE\n");
@@ -455,7 +460,7 @@ Boolean save_config(char *path)
 
 // pw のユーザー権限で設定ファイルを作る。ファイルの所有者はそのユーザーになる。
 // root で動いているときも、ユーザーのホームディレクトリへは root として書き込まない。
-Boolean create_config_as_user(char *path, struct passwd *pw)
+Boolean create_config_as_user(char *path, struct passwd *pw, const char *keyboardname)
 {
 	uid_t old_euid = geteuid();
 	gid_t old_egid = getegid();
@@ -468,7 +473,7 @@ Boolean create_config_as_user(char *path, struct passwd *pw)
 		setegid(old_egid);
 		return FALSE;
 	}
-	ok = save_config(path);
+	ok = save_config(path, keyboardname);
 	if (seteuid(old_euid) != 0 || setegid(old_egid) != 0) {
 		// 権限を元に戻せないときは続行しない
 		log_error("Failed to restore privileges.");

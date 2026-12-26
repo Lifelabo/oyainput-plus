@@ -250,6 +250,8 @@ void print_usage() {
 	printf("Run (default: foreground):\n");
 	printf("  -d, --daemon          run in background\n");
 	printf("  -v, --verbose         print debug messages (terminal only)\n");
+	printf("  --autostart           used by the autostart entry: do nothing if\n");
+	printf("                        ~/.oyainputconf does not exist\n");
 	printf("\n");
 	printf("Control a running " PROGRAM_NAME ":\n");
 	printf("  --status              show whether it is running and paused/active\n");
@@ -308,6 +310,7 @@ int main(int argc, char *argv[]) {
 
 	Boolean verbose = FALSE;
 	Boolean daemon_mode = FALSE;
+	Boolean autostart = FALSE;
 	COMMAND cmd = CMD_RUN;
 	const char *arg_user_name = NULL;
 	for (int i = 1; i < argc; i++) {
@@ -329,6 +332,8 @@ int main(int argc, char *argv[]) {
 			verbose = TRUE;
 		} else if (strcmp(argv[i], "-d") == 0 || strcmp(argv[i], "--daemon") == 0) {
 			daemon_mode = TRUE;
+		} else if (strcmp(argv[i], "--autostart") == 0) {
+			autostart = TRUE;
 		} else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
 			print_usage();
 			return EXIT_SUCCESS;
@@ -386,7 +391,13 @@ int main(int argc, char *argv[]) {
 
 	// load config file.
 	if (! exist_file(confpath)) {
-		if (create_config_as_user(confpath, pw)) {
+		if (autostart) {
+			// 全ユーザー向けの自動起動では、設定ファイルのないユーザーでは起動しない
+			log_info("%s does not exist. not starting. (to enable: " PROGRAM_NAME " --init-config)",
+				confpath);
+			return EXIT_SUCCESS;
+		}
+		if (create_config_as_user(confpath, pw, NULL)) {
 			log_info("Config file created: %s", confpath);
 		} else {
 			log_warn("Cannot create config file: %s", confpath);

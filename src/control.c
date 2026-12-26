@@ -141,6 +141,34 @@ int run_control_command(COMMAND cmd) {
 	}
 }
 
+// キーボードが複数あり、端末から実行されているときは、使うキーボードを選んでもらう。
+// 選ばれなかったときは name を空のままにする。
+static void choose_keyboard(char *name, size_t size) {
+	KBDDEVINFO devs[5];
+	int devcnt = 0;
+	if (!find_kbdevent_info(devs, &devcnt, 5) || devcnt < 2 || !isatty(STDIN_FILENO)) {
+		return;
+	}
+	printf("Multiple keyboards are detected:\n");
+	for (int i = 0; i < devcnt; i++) {
+		printf("  %d: %s\n", i, devs[i].name);
+	}
+	printf("Enter the number of the keyboard to use with " PROGRAM_NAME
+		" (Enter to skip): ");
+	char line[64];
+	if (fgets(line, sizeof(line), stdin) == NULL) {
+		return;
+	}
+	char *end;
+	long n = strtol(line, &end, 10);
+	if (end == line || n < 0 || n >= devcnt) {
+		printf("Skipped. You can set KEYBOARDNAME in the config file later.\n");
+		return;
+	}
+	strncpy(name, devs[n].name, size - 1);
+	name[size - 1] = 0;
+}
+
 int init_config(const char *arg_user_name) {
 	struct passwd *pw = resolve_target_user(arg_user_name);
 
@@ -152,7 +180,10 @@ int init_config(const char *arg_user_name) {
 		printf("Config file already exists (not changed): %s\n", confpath);
 		return EXIT_SUCCESS;
 	}
-	if (!create_config_as_user(confpath, pw)) {
+	char keyboardname[BUFSIZE] = {};
+	choose_keyboard(keyboardname, sizeof(keyboardname));
+
+	if (!create_config_as_user(confpath, pw, keyboardname)) {
 		fprintf(stderr, "error: Cannot create config file: %s\n", confpath);
 		return EXIT_FAILURE;
 	}

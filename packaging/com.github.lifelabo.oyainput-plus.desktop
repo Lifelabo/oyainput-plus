@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
+Categories=Utility;
 Name=oyainput-plus
 Exec=oyainput-plus
-X-GNOME-Autostart-enabled=true
 Comment=Software to enable thumb shift input (oyainput-plus)
 Comment[ja]=親指シフト入力を可能にするためのソフトウェア(oyainput-plus)
 Icon=com.github.lifelabo.oyainput-plus

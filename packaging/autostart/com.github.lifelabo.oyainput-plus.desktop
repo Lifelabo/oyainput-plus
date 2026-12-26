@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=oyainput-plus
+Comment=Thumb shift input (starts only for users who have ~/.oyainputconf)
+Comment[ja]=親指シフト入力 (~/.oyainputconf があるユーザーだけで起動します)
+Exec=oyainput-plus --autostart
+Icon=com.github.lifelabo.oyainput-plus
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Delay=3

@@ -32,6 +32,14 @@ $ sudo apt-get install -y make gcc
 
 注意：sudo を実行できるか、su コマンドで root になれる必要があります。
 
+`sudo make install` は次のことを行います。
+- `/usr/local/bin/oyainput-plus` をインストールします。
+- インストールしたユーザー（`sudo` を実行したユーザー）の設定ファイル `~/.oyainputconf` がなければ作ります。キーボードが複数あるときは、使うキーボードをその場で選べます。
+- アプリメニューに oyainput-plus を登録します。
+- 自動起動の設定を `/etc/xdg/autostart` に入れます。自動起動は `~/.oyainputconf` があるユーザーだけで動きます。他のユーザーも使う場合は、そのユーザーで `oyainput-plus --init-config` を実行してください。自動起動を止めたいユーザーは、デスクトップの「自動起動」の設定でオフにできます。
+
+`sudo make uninstall` でアンインストールできます（設定ファイルは削除しません）。
+
 ### 使い方
 
     $ oyainput-plus [ユーザー名]        # フォアグラウンドで起動 (Ctrl+C で終了)
